@@ -53,8 +53,8 @@ jobs:
         run: python -m pytest tests/ -q
 
       - name: Import the dashboard
-        # app.py is not covered by the test suite; at least prove it imports
-        # cleanly (Flask version compatibility, annotations, etc.).
+        # tests/test_app.py exercises app.py, but also prove a plain import works
+        # outside pytest (Flask version compatibility, annotations, etc.).
         run: python -c "import app; print('app.py OK')"
 
       - name: Smoke-test the monitor's no-API paths

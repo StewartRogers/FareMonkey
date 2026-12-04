@@ -18,7 +18,7 @@ Every Telegram message is prefixed with the sending machine's hostname (e.g. `�
 
 ### 1. Get API credentials
 
-- **SerpAPI**: Create a free account at [serpapi.com](https://serpapi.com). Copy your single API key from the [dashboard](https://serpapi.com/manage-api-key). The free plan includes 100 searches/month.
+- **SerpAPI**: Create a free account at [serpapi.com](https://serpapi.com). Copy your single API key from the [dashboard](https://serpapi.com/manage-api-key). Note your plan's monthly search allowance: the default `MONTHLY_CALL_CAP` of 240 assumes a 250-search/month plan, so on a smaller plan lower it to fit (see "Quota math").
 - **Telegram**: Message [@BotFather](https://t.me/BotFather) to create a bot. Get your chat ID by messaging [@userinfobot](https://t.me/userinfobot).
 
 ### 2. Configure routes
@@ -49,7 +49,7 @@ Fields: `origin` and `destination` are IATA airport codes. `departure_date` is r
 
 **Max duration**: set `max_duration_hours` (e.g. `24`) to have SerpAPI drop itineraries longer than that — no default cap, opt in per route. Values are hours in `routes.json`/the editor; the monitor converts to the minutes SerpAPI's `max_duration` param expects.
 
-**Multi-leg (multi-city) trips** — three or more stops on different dates, e.g. JFK → HEL, HEL → BER, BER → JFK — use a `legs` array instead of `origin`/`destination`/`departure_date`/`return_date`:
+**Multi-leg (multi-city) trips** — two or more one-way legs on different dates, e.g. JFK → HEL, HEL → BER, BER → JFK (open-jaw trips, where a leg doesn't start where the previous one ended, work too) — use a `legs` array instead of `origin`/`destination`/`departure_date`/`return_date`:
 
 ```json
 {
@@ -91,20 +91,22 @@ keeps them scoped to this project instead.
 `.venv/` is gitignored. You don't need `source .venv/bin/activate` — running
 `.venv/bin/python` directly is enough, which is what makes the cron line below work.
 
-`setup.sh` does all of this for you (creates the venv, installs dependencies,
-seeds `.env` and `routes.json`) and is safe to re-run:
+`setup.sh` does all of this for you and is safe to re-run: it creates the venv,
+installs/upgrades dependencies, offers to install `pytest` and `pip-audit`, and
+creates `.env` (owner-only, `chmod 600`) and `routes.json` from their templates
+if they don't exist:
 
 ```bash
 ./setup.sh
 ```
 
+Then edit `.env` with your credentials. If you're not using `setup.sh`, create it
+by hand instead:
+
 ```bash
 cp .env.example .env
 chmod 600 .env   # it holds your API key and bot token
 ```
-
-Edit `.env` with your credentials. (`./setup.sh` creates `.env` and sets this
-permission for you.)
 
 ### 4. Run the dashboard
 
@@ -162,7 +164,9 @@ installs exactly that into the crontab of the host running the dashboard. It
 refuses to publish a time outside the active-hours window, since the monitor
 would silently skip it.
 
-To do the same by hand, one line per distinct run time (adjust the path):
+To do the same by hand, add crontab lines that cover every distinct run time
+(adjust the path). The Schedule page writes one line per time; by hand, times
+that share a minute can share a line — this one covers 7:30, 13:30 and 19:30:
 
 ```bash
 crontab -e
@@ -189,12 +193,11 @@ crontab line never runs. Publishing from the Schedule page keeps the two in step
 if you edit the crontab by hand, make sure every distinct `run_times` value has a
 line.
 
-No output redirect is needed: every run appends to `flight_monitor.log` in the
-project directory (gitignored, local only), which is pruned by `RETENTION_DAYS`
-on every run just like history and `responses.jsonl` — see "Data archive &
-retention" below. If you still want cron's own mail-on-output behavior
-disabled, redirect stdout/stderr to `/dev/null` instead of a growing file:
-`... flight_monitor.py >/dev/null 2>&1`.
+The `>/dev/null 2>&1` only stops cron from mailing the output; you don't need
+to redirect it to a log file. Every run already appends to `flight_monitor.log`
+in the project directory (gitignored, local only), which is pruned by
+`RETENTION_DAYS` on every run just like history and `responses.jsonl` — see
+"Data archive & retention" below.
 
 ### 6. Find the cheapest date (flexible-date scan)
 
@@ -208,7 +211,8 @@ trip a few days is cheaper, run an on-demand scan:
 
 For each route it queries every date in the window, prints a price-per-date table,
 and records the cheapest date. Round trips keep their trip length constant (the
-return date shifts by the same number of days). Results are saved to `state.json`
+return date shifts by the same number of days), and multi-leg routes shift every
+leg's date together. Results are saved to `state.json`
 under `flex_scans` and shown on the dashboard as a date grid with the best day
 highlighted; a Telegram summary is sent if alerts are configured.
 
@@ -220,15 +224,13 @@ highlighted; a Telegram summary is sent if alerts are configured.
 
 ### 7. GitHub Actions (manual smoke test only)
 
-> **Data stays local.** `state.json` and `responses.jsonl` are gitignored and are **never committed or pushed to GitHub**. The monitor is meant to run on your own machine (local cron); the included workflow is **manual-only** (`workflow_dispatch`, no schedule) and commits nothing. Because it has no persisted state, a CI run always behaves like a first check (baseline alert, no price comparison) — it's only useful as a connectivity/credentials smoke test.
+> **Data stays local.** `state.json` and `responses.jsonl` are gitignored and are **never committed or pushed to GitHub**. The monitor is meant to run on your own machine (local cron); the included workflow is **manual-only** (`workflow_dispatch`, no schedule) and commits nothing. It checks the example routes from `routes.example.json` with `--force`, starts from an empty state every time, and sends **no Telegram messages** (it deliberately doesn't pass the Telegram credentials) — it's only a connectivity/credentials smoke test for your SerpAPI key. Each run spends one search per example route against your monthly allowance.
 
-To run that manual test, add these as repository secrets (*Settings > Secrets and variables > Actions*):
+To run that manual test, add this repository secret (*Settings > Secrets and variables > Actions*):
 
 | Secret | Description |
 |--------|-------------|
 | `SERPAPI_API_KEY` | SerpAPI API key |
-| `TELEGRAM_BOT_TOKEN` | Telegram bot token |
-| `TELEGRAM_CHAT_ID` | Your Telegram chat ID |
 
 Optional repository variables:
 
@@ -240,7 +242,6 @@ Optional repository variables:
 | `ACTIVE_END` | `22` | Hour to stop checking (local time) |
 | `ALERT_THRESHOLD_PCT` | `3` | Price change % to trigger alert |
 | `MONTHLY_CALL_CAP` | `240` | Max API calls per month |
-| `NOTIFY_EVERY_RUN` | `true` | Send alerts on every run, not just significant changes |
 
 Trigger it from the *Actions* tab → *Flight Price Monitor* → *Run workflow*. It runs once and persists nothing.
 
@@ -261,18 +262,19 @@ Trigger it from the *Actions* tab → *Flight Price Monitor* → *Run workflow*.
 | `MONTHLY_CALL_CAP` | No | `240` | Max SerpAPI searches per calendar month |
 | `MAX_HISTORY` | No | `1000` | Max price history entries kept per route |
 | `ARCHIVE_RESPONSES` | No | `true` | Append every raw API response to `responses.jsonl` |
-| `RETENTION_DAYS` | No | `30` | Prune history and archived responses older than this (each run) |
+| `RETENTION_DAYS` | No | `30` | Prune price history, archived responses and log lines older than this (each run) |
 | `EXCLUDE_US_CONNECTIONS` | No | `false` | Drop itineraries that connect through a US airport (nonstop and non-US connections kept) |
 | `FLASK_DEBUG` | No | `false` | Enable Flask debug mode for the dashboard (`app.py`) — local development only; listens on `127.0.0.1` only while on |
 | `ALLOWED_HOSTS` | No | - | Extra comma-separated host names the dashboard answers to (`localhost`, this machine's hostname and any IP address are always allowed) |
+| `PORT` | No | `5000` | Port the dashboard listens on; if it's taken, the dashboard picks a free port and prints it |
 
 ## SerpAPI account sync & quota alerts
 
-On startup, the monitor calls SerpAPI's free `account.json` endpoint to fetch how many searches remain on your plan, and logs that count after every search (e.g. `[142 left on plan]`) — this call doesn't cost a search itself. If a search fails with HTTP 429 or an error message indicating the plan has run out of searches, a single Telegram alert is sent for that run (further failures in the same run stay silent to avoid spamming one alert per route).
+On startup, the monitor calls SerpAPI's free `account.json` endpoint (it doesn't cost a search) to fetch how many searches you've used this month and how many remain on your plan. It logs the remaining count after every search (e.g. `[142 left on plan]`), and checks `MONTHLY_CALL_CAP` against SerpAPI's own usage figure — so searches made outside this script with the same key count too. If that sync fails, the monitor makes no searches that run rather than risk going over the cap. If a search fails with HTTP 429 or an error message indicating the plan has run out of searches, a single Telegram alert is sent for that run (further failures in the same run stay silent to avoid spamming one alert per route).
 
 ## Running tests
 
-The pure-logic parts of `flight_monitor.py` (no live API calls) are covered by a pytest suite:
+Two pytest suites cover the project without making any live API calls or touching your real crontab: `tests/test_flight_monitor.py` (the monitor's logic) and `tests/test_app.py` (the dashboard: route validation, the delete endpoint and schedule publishing):
 
 ```bash
 .venv/bin/pip install pytest
@@ -328,7 +330,7 @@ SerpAPI charges **1 search per simple route per run** — there is no separate t
 | **Calls per day** | **6** |
 | **Calls per month** (30 days) | **~180** |
 
-The default `MONTHLY_CALL_CAP=240` leaves a comfortable buffer below a 250-search/month plan. The monitor stops making calls once the cap is reached; the cap is tracked in `state.json` and resets each calendar month.
+The default `MONTHLY_CALL_CAP=240` leaves a comfortable buffer below a 250-search/month plan; on a smaller plan, lower it. The monitor stops making calls once the cap is reached. Usage is read from your SerpAPI account each run (see "SerpAPI account sync & quota alerts"), not counted locally, so it follows SerpAPI's own monthly count and can't be reset by editing `state.json` — the `api_calls` counter there only feeds the dashboard's usage chart.
 
 **Be economical**: hourly checks would burn ~1,440 searches/month with 2 routes — far above 250. The cron therefore runs **3 times a day, 6 hours apart** (`30 7,13,19 * * *`), all within active hours. To adjust your budget: change the cron interval, narrow the active-hours window, reduce the number of routes, or raise `MONTHLY_CALL_CAP` if you upgrade your SerpAPI plan.
 
@@ -339,13 +341,15 @@ The default `MONTHLY_CALL_CAP=240` leaves a comfortable buffer below a 250-searc
 | `flight_monitor.py` | Price monitor script (runs via cron) |
 | `app.py` | Flask web dashboard |
 | `templates/dashboard.html` | Dashboard template with Chart.js charts |
+| `templates/routes_editor.html` | Route editor (`/routes`), including each route's run times |
+| `templates/schedule.html` | Schedule page (`/schedule`): the crontab derived from your routes, plus Publish |
 | `routes.example.json` | Template routes — copy to `routes.json` |
 | `routes.json` | Routes to track — your personal config (**local only / gitignored**) |
 | `state.json` | Persisted prices, history, and API call counts (auto-generated, **local only / gitignored**) |
 | `responses.jsonl` | Append-only archive of raw API responses, pruned to `RETENTION_DAYS` (auto-generated, **local only / gitignored**) |
 | `flight_monitor.log` | Timestamped run log, pruned to `RETENTION_DAYS` (auto-generated, **local only / gitignored**) |
 | `requirements.txt` | Python dependencies |
-| `setup.sh` | Dependency check + venv creation + local config bootstrap (safe to re-run) |
+| `setup.sh` | Prerequisite check, venv creation, dependency install/upgrade, optional `pytest`/`pip-audit`, `.env`/`routes.json` bootstrap (safe to re-run) |
 | `startweb.sh` | Starts the dashboard using the venv interpreter |
 | `.venv/` | Project virtual environment holding all dependencies (auto-generated, **local only / gitignored**) |
 | `.env.example` | Template for local environment variables |
@@ -353,6 +357,9 @@ The default `MONTHLY_CALL_CAP=240` leaves a comfortable buffer below a 250-searc
 | `tests/test_app.py` | Pytest suite for the Flask dashboard: route validation, the delete endpoint, and cron schedule logic (crontab mocked) |
 | `.github/workflows/monitor.yml` | GitHub Actions workflow (manual-only smoke test; commits no data) |
 | `.github/workflows/tests.yml` | GitHub Actions test matrix across Python 3.10–3.13 (no API calls) |
+| `.github/dependabot.yml` | Keeps the SHA-pinned GitHub Actions up to date |
+| `CLAUDE.md` | Guidance for Claude Code when working on this repo |
+| `LICENSE` | MIT license |
 
 ## License
 
